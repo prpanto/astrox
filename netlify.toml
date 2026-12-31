@@ -1,0 +1,11 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+[build]
+  command = "pnpm run build"
+  publish = "dist"
+
+[build.environment]
+  # These two variables are marked secret but hold ordinary text (a localhost URL
+  # and a branch name) that also appears in the source, docs and bundled Vue code,
+  # so secrets scanning fails the build. Every other secret is still scanned.
+  SECRETS_SCAN_OMIT_KEYS = "BETTER_AUTH_URL,NEON_BRANCH"
