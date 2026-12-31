@@ -4,6 +4,8 @@ import { session } from "./session";
 import { account } from "./account";
 import { star } from "./star";
 import { tag } from "./tag";
+import { predicate } from "./predicate";
+import { realtimeEvent } from "./realtime-event";
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -23,4 +25,6 @@ export const userRelations = relations(user, ({ many }) => ({
   accounts: many(account),
   stars: many(star),
   tags: many(tag),
+  predicates: many(predicate),
+  realtimeEvents: many(realtimeEvent),
 }));

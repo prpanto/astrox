@@ -1,12 +1,13 @@
 import {
   type AwilixContainer,
+  InjectionMode,
   createContainer,
   asClass,
 } from "awilix";
 
 export default function container<D extends Dependencies>(dependencies: D): Container<D> {
-  const container: AwilixContainer<D> = createContainer({
-    injectionMode: "CLASSIC",
+  const container: AwilixContainer<Singleton<D>> = createContainer<Singleton<D>>({
+    injectionMode: InjectionMode.CLASSIC,
     strict: true,
   });
 

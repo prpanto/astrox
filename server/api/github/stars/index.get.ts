@@ -1,15 +1,7 @@
-export default defineEventHandler(async (event) => {
-  const { accessToken } = await auth.api.getAccessToken({
-    body: {
-      providerId: "github",
-    },
-    headers: event.headers,
-  });
+import app from "#server/utils/app";
+import { requireGitHubAccessToken } from "#server/utils/session";
 
-  if (!accessToken) {
-    throw createError({
-      statusCode: 401,
-      statusMessage: "Unauthorized",
-    });
-  }
+export default defineEventHandler(async (event) => {
+  const { userId } = await requireGitHubAccessToken(event);
+  return await app.starService.listUserStars(userId);
 });

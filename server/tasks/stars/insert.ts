@@ -1,12 +1,28 @@
+import app from "~~/server/utils/app";
+
+interface InsertStarsPayload {
+  userId?: string;
+  accessToken?: string;
+}
+
 export default defineTask({
   meta: {
     name: "stars:insert",
-    description: "Run task to insert the stars from github",
+    description: "Sync starred repositories from GitHub into NeonDB",
   },
-  run({ name, payload, context }) {
+  async run({ payload }) {
+    const { userId, accessToken } = (payload ?? {}) as InsertStarsPayload;
+
+    if (!userId || !accessToken) {
+      return {
+        result: "Missing userId or accessToken payload.",
+      };
+    }
+
+    const summary = await app.starService.syncUserStars(userId, accessToken);
 
     return {
-      result: ""
+      result: `Synced ${summary.total} stars (${summary.added} added, ${summary.updated} updated, ${summary.removed} removed)`,
     };
   },
 });

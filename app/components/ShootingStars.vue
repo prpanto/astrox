@@ -1,14 +1,8 @@
 <script setup lang="ts">
-withDefaults(
-  defineProps<{
-    count?: number
-    color?: string
-  }>(),
-  {
-    count: 200,
-    color: '#fff'
-  }
-);
+const { count = 200, color = "#fff" } = defineProps<{
+  count?: number;
+  color?: string;
+}>();
 </script>
 
 <template>

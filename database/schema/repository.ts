@@ -1,5 +1,5 @@
 import { relations } from "drizzle-orm";
-import { pgTable, text, timestamp, integer, boolean } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, integer, bigint, boolean, jsonb } from "drizzle-orm/pg-core";
 import { star } from "./star";
 
 export const repository = pgTable("repository", {
@@ -15,6 +15,10 @@ export const repository = pgTable("repository", {
   language: text("language"),
   branch: text("branch"),
   git: text("git").notNull(),
+  topics: jsonb("topics").$type<string[]>().default([]).notNull(),
+
+  readme: text("readme"),
+  readmeFetchedAt: timestamp("readme_fetched_at"),
 
   licenseName: text("license_name"),
   licenseSlug: text("license_slug"),
@@ -24,7 +28,7 @@ export const repository = pgTable("repository", {
   repositoryUpdatedAt: timestamp("repository_updated_at"),
   repositoryPushedAt: timestamp("repository_pushed_at"),
 
-  ownerId: integer("owner_id").notNull(),
+  ownerId: bigint("owner_id", { mode: "number" }).notNull(),
   ownerUsername: text("owner_username").notNull(),
   ownerAvatar: text("owner_avatar").notNull(),
   ownerUrl: text("owner_url").notNull(),

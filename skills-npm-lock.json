@@ -1,0 +1,56 @@
+{
+  "version": 3,
+  "skills": {
+    "migrate-v5-experimental-router": {
+      "package": "vue-router",
+      "version": "5.7.7",
+      "skillPath": "skills/migrate-v5-experimental-router/SKILL.md"
+    }
+  },
+  "remote": {
+    "agent-browser": {
+      "package": "@antfu/skills",
+      "source": "vercel-labs/agent-browser"
+    },
+    "dry-refactoring": {
+      "package": "@antfu/skills",
+      "source": "kucherenko/jscpd/skills/dry-refactoring"
+    },
+    "frontend-design": {
+      "package": "@antfu/skills",
+      "source": "anthropics/skills/skills/frontend-design"
+    },
+    "i-have-adhd": {
+      "package": "@antfu/skills",
+      "source": "ayghri/i-have-adhd"
+    },
+    "improve": {
+      "package": "@antfu/skills",
+      "source": "shadcn/improve"
+    },
+    "nuxt-modules": {
+      "package": "@antfu/skills",
+      "source": "onmax/nuxt-skills"
+    },
+    "prune-tests": {
+      "package": "@antfu/skills",
+      "source": "sorrycc/skills/skills/prune-tests"
+    },
+    "responsive-design": {
+      "package": "@antfu/skills",
+      "source": "wshobson/agents/plugins/ui-design/skills/responsive-design"
+    },
+    "simple-english": {
+      "package": "@antfu/skills",
+      "source": "AminBlg/SimpleEnglish"
+    },
+    "stop-slop": {
+      "package": "@antfu/skills",
+      "source": "hardikpandya/stop-slop"
+    },
+    "unslop": {
+      "package": "@antfu/skills",
+      "source": "cursor/plugins/pstack/skills/unslop"
+    }
+  }
+}

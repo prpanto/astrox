@@ -17,6 +17,7 @@ export interface Repository {
   language: string | null;
   branch: string | null | undefined;
   git: string;
+  topics: string[];
   license: {
     name: string | null;
     slug: string | null;
@@ -25,6 +26,7 @@ export interface Repository {
   createdAt: string | null | undefined;
   updatedAt: string | null | undefined;
   pushedAt: string | null | undefined;
+  starredAt?: string | null;
   owner: {
     id: number;
     username: string;

@@ -1,5 +1,5 @@
 export default defineNuxtConfig({
-  compatibilityDate: "2025-07-15",
+  compatibilityDate: "2026-12-31",
 
   // debug: true,
 
@@ -10,8 +10,8 @@ export default defineNuxtConfig({
   modules: [
     "@nuxt/ui",
     "@vueuse/nuxt",
+    "@pinia/nuxt",
     "@pinia/colada-nuxt",
-    "@pinia/nuxt"
   ],
 
   css: [
