@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type {
+  GeneratedPredicateDraft,
   PredicateFilter,
   PredicateOperator,
   PredicateRule,
@@ -43,6 +44,43 @@ const icon = shallowRef("i-lucide-sparkles");
 const matchMode = shallowRef<"all" | "any">("all");
 const autoTagId = shallowRef<string>("__none__");
 const rules = ref<PredicateRule[]>([]);
+const aiPrompt = shallowRef("");
+const generatingFilter = shallowRef(false);
+const toast = useToast();
+
+async function generateWithAi() {
+  const trimmed = aiPrompt.value.trim();
+  if (trimmed.length < 3 || generatingFilter.value) return;
+
+  generatingFilter.value = true;
+  try {
+    const draft = await $fetch<GeneratedPredicateDraft>("/api/ai/predicate", {
+      method: "POST",
+      body: { prompt: trimmed },
+    });
+    name.value = draft.name;
+    description.value = draft.description ?? "";
+    icon.value = draft.icon;
+    matchMode.value = draft.matchMode;
+    rules.value = draft.rules.map((r) => ({ ...r }));
+    toast.add({
+      title: "Smart filter generated",
+      description: `Created ${draft.rules.length} rule${draft.rules.length === 1 ? "" : "s"} — review and save.`,
+      color: "success",
+      icon: "i-lucide-sparkles",
+    });
+  } catch (error) {
+    toast.add({
+      title: "Could not generate filter",
+      description:
+        (error as { data?: { statusMessage?: string }; message?: string })?.data?.statusMessage ||
+        (error instanceof Error ? error.message : "AI request failed."),
+      color: "error",
+    });
+  } finally {
+    generatingFilter.value = false;
+  }
+}
 
 function createBlankRule(): PredicateRule {
   return {
@@ -188,6 +226,34 @@ function handleSubmit() {
   >
     <template #body>
       <form id="predicate-modal-form" class="space-y-5" @submit.prevent="handleSubmit">
+        <!-- Natural-Language AI Filter Generator -->
+        <div class="rounded-lg border border-primary/25 bg-primary/5 p-3 space-y-2">
+          <div class="flex items-center gap-1.5 text-xs font-medium text-primary">
+            <UIcon name="i-lucide-sparkles" class="size-3.5" />
+            <span>Describe a filter in natural language (AI)</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <UInput
+              v-model="aiPrompt"
+              placeholder="e.g. TypeScript UI libraries over 5000 stars that are not archived..."
+              size="sm"
+              class="flex-1"
+              :disabled="generatingFilter"
+              @keydown.enter.prevent="generateWithAi"
+            />
+            <UButton
+              label="Generate"
+              icon="i-lucide-wand-sparkles"
+              size="sm"
+              color="primary"
+              variant="soft"
+              :loading="generatingFilter"
+              :disabled="aiPrompt.trim().length < 3"
+              @click="generateWithAi"
+            />
+          </div>
+        </div>
+
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <UFormField label="Filter name" required class="sm:col-span-2">
             <UInput

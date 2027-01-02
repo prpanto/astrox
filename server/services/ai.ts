@@ -10,6 +10,7 @@ import type {
   AskStarsResponse,
   AskStarsSource,
   DuplicateCluster,
+  GeneratedPredicateDraft,
   RepoSummaryResult,
   SemanticSearchResult,
   SimilarRepoItem,
@@ -1039,4 +1040,122 @@ export async function summarizeReleaseNotes(input: {
     temperature: 0.2,
     maxOutputTokens: 400,
   });
+}
+
+const generatedPredicateSchema = z.object({
+  name: z.string().min(1).max(80),
+  description: z.string().max(240).nullable(),
+  icon: z.enum([
+    "i-lucide-sparkles",
+    "i-lucide-filter",
+    "i-lucide-flame",
+    "i-lucide-rocket",
+    "i-lucide-code-2",
+    "i-lucide-bookmark",
+    "i-lucide-cpu",
+    "i-lucide-shield",
+  ]),
+  matchMode: z.enum(["all", "any"]),
+  rules: z
+    .array(
+      z.object({
+        target: z.enum([
+          "name",
+          "description",
+          "language",
+          "tag",
+          "topic",
+          "license",
+          "stars",
+          "forks",
+          "archived",
+        ]),
+        operator: z.enum([
+          "contains",
+          "not_contains",
+          "equals",
+          "not_equals",
+          "gt",
+          "lt",
+          "is_empty",
+          "is_not_empty",
+        ]),
+        value: z.string(),
+      }),
+    )
+    .min(1)
+    .max(8),
+});
+
+export async function generatePredicateFromNaturalLanguage(
+  userId: string,
+  userPrompt: string,
+): Promise<GeneratedPredicateDraft> {
+  if (!isAiConfigured()) {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "AI is not configured. Add GEMINI_API_KEY to your environment variables.",
+    });
+  }
+
+  const db = useDatabase();
+  const [userTags, topLangRows] = await Promise.all([
+    db.select({ name: tag.name }).from(tag).where(eq(tag.userId, userId)).limit(40),
+    db
+      .select({
+        language: repository.language,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(star)
+      .innerJoin(repository, eq(star.repoId, repository.id))
+      .where(and(eq(star.userId, userId), isNotNull(repository.language)))
+      .groupBy(repository.language)
+      .orderBy(sql`count(*) desc`)
+      .limit(20),
+  ]);
+
+  const tagNames = userTags.map((t) => t.name);
+  const languages = topLangRows
+    .map((r) => r.language)
+    .filter((l): l is string => Boolean(l));
+
+  const system = [
+    "You convert natural-language filter descriptions (in any language, including Greek or English) into structured Smart Filter predicate rules for a GitHub Stars organizer.",
+    "Available targets & valid operators:",
+    "- stars, forks: numeric values as strings (e.g. '5000'), operators: gt, lt, equals, not_equals",
+    "- archived: value MUST be 'true' or 'false', operators: equals, not_equals",
+    "- language: exact GitHub language name (e.g. 'TypeScript', 'Python', 'Vue', 'Rust'), operators: equals, not_equals, contains, not_contains, is_empty, is_not_empty",
+    "- tag: user tag name or slug, operators: equals, not_equals, contains, not_contains, is_empty (untagged!), is_not_empty",
+    "- topic, name, description, license: string values, operators: contains, not_contains, equals, not_equals, is_empty, is_not_empty",
+    "For is_empty / is_not_empty, set value to ''.",
+    "Keep filter name concise (2-5 words).",
+  ].join("\n");
+
+  const prompt = [
+    languages.length ? `User's top languages: ${languages.join(", ")}` : "",
+    tagNames.length ? `User's existing tags: ${tagNames.join(", ")}` : "",
+    `User request: ${userPrompt.trim()}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const draft = await generateAiObject({
+    system,
+    prompt,
+    schema: generatedPredicateSchema,
+    temperature: 0.15,
+  });
+
+  return {
+    name: draft.name.trim(),
+    description: draft.description?.trim() || null,
+    icon: draft.icon,
+    matchMode: draft.matchMode,
+    rules: draft.rules.map((r) => ({
+      id: randomUUID(),
+      target: r.target,
+      operator: r.operator,
+      value: r.operator === "is_empty" || r.operator === "is_not_empty" ? "" : r.value.trim(),
+    })),
+  };
 }
