@@ -67,6 +67,83 @@ const {
 } = useAstralData();
 
 const { connectionStatus, syncActive, syncPage, syncFetched } = useRealtimeSync();
+const { aiStatusQuery, indexing: aiIndexing, indexAllPending, stopIndexing } = useAiFeatures();
+
+const aiStatus = computed(() => aiStatusQuery.data.value ?? null);
+const aiSearchMode = shallowRef(false);
+const aiSearching = shallowRef(false);
+const aiSearchScores = ref<Map<string, number>>(new Map());
+const aiSearchOrderedIds = ref<string[]>([]);
+let aiSearchSeq = 0;
+
+const runSemanticSearch = useDebounceFn(async (query: string) => {
+  const trimmed = query.trim();
+  if (!aiSearchMode.value || trimmed.length < 2) {
+    aiSearchScores.value = new Map();
+    aiSearchOrderedIds.value = [];
+    aiSearching.value = false;
+    return;
+  }
+
+  const seq = ++aiSearchSeq;
+  aiSearching.value = true;
+  try {
+    const res = await $fetch<{
+      results: Array<{ repoId: string; score: number; vectorScore: number }>;
+      indexedRepos: number;
+      totalRepos: number;
+    }>("/api/ai/search", {
+      method: "POST",
+      body: { query: trimmed, limit: 50 },
+    });
+
+    if (seq !== aiSearchSeq) return;
+
+    const scoreMap = new Map<string, number>();
+    const ids: string[] = [];
+    for (const item of res.results) {
+      scoreMap.set(item.repoId, item.score);
+      ids.push(item.repoId);
+    }
+    aiSearchScores.value = scoreMap;
+    aiSearchOrderedIds.value = ids;
+  } catch (error) {
+    if (seq !== aiSearchSeq) return;
+    toast.add({
+      title: "AI semantic search failed",
+      description: error instanceof Error ? error.message : "Could not run semantic search.",
+      color: "error",
+    });
+  } finally {
+    if (seq === aiSearchSeq) {
+      aiSearching.value = false;
+    }
+  }
+}, 380);
+
+watch([aiSearchMode, searchQuery], ([enabled, q]) => {
+  if (!enabled || q.trim().length < 2) {
+    aiSearchSeq++;
+    aiSearchScores.value = new Map();
+    aiSearchOrderedIds.value = [];
+    aiSearching.value = false;
+    return;
+  }
+  aiSearching.value = true;
+  void runSemanticSearch(q);
+});
+
+function toggleAiSearchMode() {
+  aiSearchMode.value = !aiSearchMode.value;
+  if (aiSearchMode.value && aiStatus.value && aiStatus.value.indexedRepos === 0 && aiStatus.value.configured) {
+    toast.add({
+      title: "Index your stars for AI search",
+      description: "Click 'Index Stars' below the search bar to embed your repositories with Gemini.",
+      color: "info",
+      icon: "i-lucide-sparkles",
+    });
+  }
+}
 
 const searchInputContainerRef = useTemplateRef<HTMLElement>("searchInputContainer");
 const detailPanelRef = useTemplateRef<{ focusTagInput: () => void }>("detailPanel");
@@ -182,6 +259,7 @@ const twoYearsAgoMs = Date.now() - 1000 * 60 * 60 * 24 * 365 * 2;
 const filteredStars = computed<StarredRepo[]>(() => {
   const view = activeView.value;
   const query = searchQuery.value;
+  const useAiRanking = aiSearchMode.value && query.trim().length >= 2;
 
   const list = stars.value.filter((item) => {
     if (view.type === "untagged" && item.tags.length > 0) return false;
@@ -199,12 +277,23 @@ const filteredStars = computed<StarredRepo[]>(() => {
       if (pred && !evaluatePredicate(item, pred)) return false;
     }
 
+    if (useAiRanking) {
+      return aiSearchScores.value.has(item.id);
+    }
+
     if (query.trim() && !matchesSearchQuery(item, query)) {
       return false;
     }
 
     return true;
   });
+
+  if (useAiRanking) {
+    const rankIndex = new Map(aiSearchOrderedIds.value.map((id, i) => [id, i]));
+    return [...list].sort(
+      (a, b) => (rankIndex.get(a.id) ?? 9999) - (rankIndex.get(b.id) ?? 9999),
+    );
+  }
 
   const sorted = [...list];
   switch (sortBy.value) {
@@ -402,6 +491,14 @@ const userMenuItems = computed<DropdownMenuItem[][]>(() => [
       },
     },
     {
+      label: aiIndexing.value ? "Pause AI Indexing" : "Index Stars for AI",
+      icon: "i-lucide-sparkles",
+      onSelect: () => {
+        if (aiIndexing.value) stopIndexing();
+        else void indexAllPending();
+      },
+    },
+    {
       label: "Library Insights",
       icon: "i-lucide-bar-chart-3",
       onSelect: () => {
@@ -473,6 +570,19 @@ const searchGroups = computed<CommandPaletteGroup[]>(() => [
         icon: "i-lucide-wand-sparkles",
         onSelect: () => {
           autoTopicsOpen.value = true;
+        },
+      },
+      {
+        label: aiSearchMode.value ? "Disable AI Semantic Search" : "Enable AI Semantic Search",
+        icon: "i-lucide-sparkles",
+        onSelect: () => toggleAiSearchMode(),
+      },
+      {
+        label: aiIndexing.value ? "Pause AI Indexing" : "Index Stars for AI Embeddings",
+        icon: "i-lucide-cpu",
+        onSelect: () => {
+          if (aiIndexing.value) stopIndexing();
+          else void indexAllPending();
         },
       },
       {
@@ -909,13 +1019,18 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
         <!-- Search & Filter Toolbar -->
         <UDashboardToolbar>
           <template #left>
-            <div ref="searchInputContainer" class="flex-1 w-full">
+            <div ref="searchInputContainer" class="flex-1 w-full flex items-center gap-1.5">
               <UInput
                 v-model="searchQuery"
-                icon="i-lucide-search"
-                placeholder="Search stars, tag:vue, lang:ts, topic:ai, is:untagged..."
+                :icon="aiSearchMode ? 'i-lucide-sparkles' : 'i-lucide-search'"
+                :loading="aiSearching"
+                :placeholder="
+                  aiSearchMode
+                    ? 'AI semantic search (e.g. vue chart library, pdf parser)...'
+                    : 'Search stars, tag:vue, lang:ts, topic:ai, is:untagged...'
+                "
                 size="sm"
-                class="w-full"
+                class="flex-1"
               >
                 <template #trailing>
                   <UButton
@@ -929,9 +1044,70 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
                   <UKbd v-else value="/" size="sm" variant="subtle" />
                 </template>
               </UInput>
+
+              <UTooltip
+                :text="
+                  aiSearchMode
+                    ? 'AI Semantic Search ON (click for keyword search)'
+                    : 'Toggle AI Semantic Search (pgvector + Gemini)'
+                "
+              >
+                <UButton
+                  icon="i-lucide-sparkles"
+                  size="sm"
+                  :color="aiSearchMode ? 'primary' : 'neutral'"
+                  :variant="aiSearchMode ? 'solid' : 'outline'"
+                  :label="aiSearchMode ? 'AI' : undefined"
+                  @click="toggleAiSearchMode"
+                />
+              </UTooltip>
             </div>
           </template>
         </UDashboardToolbar>
+
+        <!-- AI Embedding Index Status Strip -->
+        <div
+          v-if="(aiSearchMode || aiIndexing) && aiStatus"
+          class="px-4 py-2 bg-primary/5 border-b border-default flex items-center justify-between gap-2 text-xs"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <UIcon
+              :name="aiIndexing ? 'i-lucide-loader-circle' : 'i-lucide-sparkles'"
+              class="size-3.5 text-primary shrink-0"
+              :class="aiIndexing ? 'animate-spin' : ''"
+            />
+            <span v-if="!aiStatus.configured" class="text-warning truncate">
+              Add GEMINI_API_KEY to enable AI search
+            </span>
+            <span v-else class="text-muted truncate tabular-nums">
+              AI Index:
+              <strong class="text-highlighted">{{ aiStatus.indexedRepos.toLocaleString() }}</strong>
+              / {{ aiStatus.totalRepos.toLocaleString() }}
+              <span v-if="aiIndexing"> · embedding batch...</span>
+            </span>
+          </div>
+
+          <div v-if="aiStatus.configured" class="flex items-center gap-1 shrink-0">
+            <UButton
+              v-if="aiIndexing"
+              label="Pause"
+              size="xs"
+              color="neutral"
+              variant="soft"
+              @click="stopIndexing"
+            />
+            <UButton
+              v-else-if="aiStatus.pendingRepos > 0"
+              :label="`Index ${aiStatus.pendingRepos.toLocaleString()}`"
+              icon="i-lucide-zap"
+              size="xs"
+              color="primary"
+              variant="soft"
+              @click="indexAllPending()"
+            />
+            <UBadge v-else label="Ready" color="success" variant="subtle" size="xs" />
+          </div>
+        </div>
 
         <!-- Bulk Action Bar -->
         <div
@@ -1033,9 +1209,40 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
             />
           </div>
 
+          <!-- AI Semantic Search Loading Skeletons -->
+          <div
+            v-else-if="aiSearchMode && aiSearching && searchQuery.trim().length >= 2"
+            class="divide-y divide-default"
+          >
+            <div v-for="i in 5" :key="i" class="p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <USkeleton class="h-4 w-44" />
+                <USkeleton class="h-4 w-12" />
+              </div>
+              <USkeleton class="h-3.5 w-full" />
+              <USkeleton class="h-3.5 w-2/3" />
+            </div>
+          </div>
+
           <!-- Empty: Filter Returned 0 Matches -->
           <div v-else-if="filteredStars.length === 0" class="p-8">
             <UEmpty
+              v-if="aiSearchMode && aiStatus && aiStatus.indexedRepos === 0"
+              icon="i-lucide-sparkles"
+              title="No repositories indexed yet"
+              description="Generate Gemini embeddings for your starred repositories to enable semantic search."
+              :actions="[
+                {
+                  label: 'Index Stars with Gemini',
+                  icon: 'i-lucide-zap',
+                  color: 'primary',
+                  loading: aiIndexing,
+                  onClick: () => indexAllPending(),
+                },
+              ]"
+            />
+            <UEmpty
+              v-else
               icon="i-lucide-search-x"
               title="No matching repositories"
               description="Try adjusting your search query or switching back to All Stars."
@@ -1045,7 +1252,10 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
                   icon: 'i-lucide-rotate-ccw',
                   color: 'neutral',
                   variant: 'outline',
-                  onClick: () => store.clearFilters(),
+                  onClick: () => {
+                    aiSearchMode = false;
+                    store.clearFilters();
+                  },
                 },
               ]"
             />
@@ -1072,6 +1282,11 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
                 :selected="selectedRepoId === filteredStars[virtualRow.index]!.id"
                 :checked="bulkSelectedSet.has(filteredStars[virtualRow.index]!.id)"
                 :selection-mode="bulkSelectedIds.length > 0"
+                :ai-score="
+                  aiSearchMode && searchQuery.trim().length >= 2
+                    ? (aiSearchScores.get(filteredStars[virtualRow.index]!.id) ?? null)
+                    : null
+                "
                 @select="store.selectRepo"
                 @select-tag="(tagId) => store.selectView({ type: 'tag', tagId })"
                 @toggle-check="handleToggleBulkCheck"

@@ -1,10 +1,15 @@
-import { and, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, cosineDistance, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { repository, star } from "~~/database/schema";
-import type { AiIndexResult, AiStatus } from "~~/shared/types/astral";
+import type {
+  AiIndexResult,
+  AiStatus,
+  SemanticSearchResult,
+} from "~~/shared/types/astral";
 import {
   AI_CHAT_MODEL_ID,
   AI_EMBEDDING_MODEL_KEY,
   embedDocuments,
+  embedSearchQuery,
   isAiConfigured,
 } from "#server/utils/ai";
 import useDatabase from "#server/utils/database";
@@ -182,4 +187,93 @@ export async function countIndexedRepositories(userId: string): Promise<number> 
       ),
     );
   return row?.count ?? 0;
+}
+
+export async function semanticSearchUserStars(
+  userId: string,
+  query: string,
+  limit = 40,
+): Promise<{
+  results: SemanticSearchResult[];
+  indexedRepos: number;
+  totalRepos: number;
+}> {
+  const trimmed = query.trim();
+  const status = await getAiStatus(userId);
+
+  if (!trimmed || status.indexedRepos === 0) {
+    return {
+      results: [],
+      indexedRepos: status.indexedRepos,
+      totalRepos: status.totalRepos,
+    };
+  }
+
+  const queryVector = await embedSearchQuery(trimmed);
+  const db = useDatabase();
+  const distance = cosineDistance(repository.embedding, queryVector);
+
+  const candidates = await db
+    .select({
+      repoId: repository.id,
+      fullName: repository.fullName,
+      description: repository.description,
+      language: repository.language,
+      topics: repository.topics,
+      distance,
+    })
+    .from(star)
+    .innerJoin(repository, eq(star.repoId, repository.id))
+    .where(
+      and(
+        eq(star.userId, userId),
+        isNotNull(repository.embedding),
+        eq(repository.embeddingModel, AI_EMBEDDING_MODEL_KEY),
+      ),
+    )
+    .orderBy(distance)
+    .limit(Math.min(limit * 2, 120));
+
+  const queryTerms = trimmed
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length >= 2);
+
+  const scored: SemanticSearchResult[] = candidates
+    .map((row) => {
+      const distNum = Number(row.distance ?? 1);
+      const vectorScore = Math.max(0, Math.min(1, 1 - distNum));
+      const haystack = [
+        row.fullName,
+        row.description ?? "",
+        row.language ?? "",
+        ...(row.topics ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+
+      let matchedTerms = 0;
+      for (const term of queryTerms) {
+        if (haystack.includes(term)) matchedTerms++;
+      }
+
+      const keywordBoost =
+        queryTerms.length > 0 ? (matchedTerms / queryTerms.length) * 0.14 : 0;
+      const score = Math.min(1, vectorScore + keywordBoost);
+
+      return {
+        repoId: row.repoId,
+        score: Number(score.toFixed(4)),
+        vectorScore: Number(vectorScore.toFixed(4)),
+      };
+    })
+    .filter((item) => item.vectorScore >= 0.42 || item.score >= 0.5)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+
+  return {
+    results: scored,
+    indexedRepos: status.indexedRepos,
+    totalRepos: status.totalRepos,
+  };
 }

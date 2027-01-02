@@ -7,11 +7,13 @@ const {
   selected = false,
   checked = false,
   selectionMode = false,
+  aiScore = null,
 } = defineProps<{
   star: StarredRepo;
   selected?: boolean;
   checked?: boolean;
   selectionMode?: boolean;
+  aiScore?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -92,6 +94,14 @@ function handleCheckboxClick(event: MouseEvent) {
       </div>
 
       <div class="flex items-center gap-2 shrink-0 text-xs text-muted">
+        <UBadge
+          v-if="aiScore !== null && aiScore !== undefined"
+          :label="`${Math.round(aiScore * 100)}%`"
+          color="primary"
+          variant="soft"
+          size="xs"
+          icon="i-lucide-sparkles"
+        />
         <span class="inline-flex items-center gap-1 tabular-nums">
           <UIcon name="i-lucide-star" class="size-3 text-amber-400/90" />
           {{ formattedStars }}
