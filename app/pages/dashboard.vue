@@ -46,6 +46,7 @@ const {
   insightsOpen,
   askAiOpen,
   duplicatesOpen,
+  aiAutoTagOpen,
 } = storeToRefs(store);
 
 const {
@@ -493,6 +494,13 @@ const userMenuItems = computed<DropdownMenuItem[][]>(() => [
       },
     },
     {
+      label: "AI Auto-Tag Untagged Stars",
+      icon: "i-lucide-sparkles",
+      onSelect: () => {
+        aiAutoTagOpen.value = true;
+      },
+    },
+    {
       label: "Ask My Stars (AI)",
       icon: "i-lucide-bot",
       kbds: ["A"],
@@ -587,6 +595,13 @@ const searchGroups = computed<CommandPaletteGroup[]>(() => [
         icon: "i-lucide-wand-sparkles",
         onSelect: () => {
           autoTopicsOpen.value = true;
+        },
+      },
+      {
+        label: "AI Auto-Tag Repositories (Gemini)",
+        icon: "i-lucide-sparkles",
+        onSelect: () => {
+          aiAutoTagOpen.value = true;
         },
       },
       {
@@ -1191,6 +1206,14 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
           </div>
 
           <div class="flex items-center gap-1">
+            <UButton
+              label="AI Tag"
+              icon="i-lucide-sparkles"
+              size="xs"
+              color="primary"
+              variant="soft"
+              @click="aiAutoTagOpen = true"
+            />
             <UDropdownMenu :items="bulkAddTagMenuItems">
               <UButton
                 label="Add tag"
@@ -1451,6 +1474,13 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
       @unstar="handleUnstar"
       @start-index="indexAllPending()"
       @stop-index="stopIndexing()"
+    />
+
+    <DashboardAiAutoTagModal
+      v-model:open="aiAutoTagOpen"
+      :existing-tags="tags"
+      :selected-repo-ids="bulkSelectedIds"
+      @applied="() => { starsQuery.refetch(); tagsQuery.refetch(); }"
     />
 
     <!-- Confirm Bulk Unstar Modal -->

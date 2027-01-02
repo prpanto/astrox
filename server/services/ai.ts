@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { and, cosineDistance, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
-import { repository, star } from "~~/database/schema";
+import { z } from "zod";
+import { repository, star, starTag, tag } from "~~/database/schema";
 import type {
   AiIndexResult,
   AiStatus,
+  AiTagSuggestion,
   AskStarsMessage,
   AskStarsResponse,
   AskStarsSource,
@@ -10,11 +13,14 @@ import type {
   SemanticSearchResult,
   SimilarRepoItem,
 } from "~~/shared/types/astral";
+import { TAG_COLORS } from "~~/shared/utils/languages";
+import { slugify } from "~~/shared/utils/string";
 import {
   AI_CHAT_MODEL_ID,
   AI_EMBEDDING_MODEL_KEY,
   embedDocuments,
   embedSearchQuery,
+  generateAiObject,
   generateAiText,
   isAiConfigured,
 } from "#server/utils/ai";
@@ -659,5 +665,240 @@ export async function findDuplicateRepositoryClusters(
     clusters: clusters.slice(0, limit),
     indexedRepos: status.indexedRepos,
     totalRepos: status.totalRepos,
+  };
+}
+
+const aiTaggingSchema = z.object({
+  suggestions: z.array(
+    z.object({
+      repoId: z.string(),
+      existingTagNames: z.array(z.string()).max(4),
+      newTagNames: z.array(z.string()).max(2),
+      reason: z.string(),
+    }),
+  ),
+});
+
+export async function suggestAiTagsForRepositories(
+  userId: string,
+  options: { repoIds?: string[]; limit?: number; allowNewTags?: boolean } = {},
+): Promise<AiTagSuggestion[]> {
+  if (!isAiConfigured()) {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "AI is not configured. Add GEMINI_API_KEY to your environment variables.",
+    });
+  }
+
+  const db = useDatabase();
+  const limit = Math.min(Math.max(options.limit ?? 15, 1), 25);
+  const allowNewTags = options.allowNewTags ?? true;
+
+  const [existingTags, userStars] = await Promise.all([
+    db.select().from(tag).where(eq(tag.userId, userId)),
+    db.query.star.findMany({
+      where: options.repoIds?.length
+        ? and(eq(star.userId, userId), inArray(star.repoId, options.repoIds.slice(0, 25)))
+        : eq(star.userId, userId),
+      with: {
+        repository: true,
+        starTags: true,
+      },
+    }),
+  ]);
+
+  const targetStars = options.repoIds?.length
+    ? userStars.slice(0, limit)
+    : userStars.filter((s) => s.starTags.length === 0).slice(0, limit);
+
+  if (targetStars.length === 0) {
+    return [];
+  }
+
+  const tagByLowerName = new Map(existingTags.map((t) => [t.name.toLowerCase(), t]));
+  const tagBySlug = new Map(existingTags.map((t) => [t.slug, t]));
+
+  const existingTagList = existingTags.length
+    ? existingTags
+        .map((t) => (t.description ? `- ${t.name}: ${t.description}` : `- ${t.name}`))
+        .join("\n")
+    : "(No existing tags yet)";
+
+  const repoSummaries = targetStars
+    .map((s) => {
+      const r = s.repository;
+      return JSON.stringify({
+        repoId: r.id,
+        fullName: r.fullName,
+        description: r.description ?? "",
+        language: r.language ?? "",
+        topics: (r.topics ?? []).slice(0, 10),
+      });
+    })
+    .join("\n");
+
+  const system = [
+    "You organize a developer's starred GitHub repositories into clean, reusable tags.",
+    "Rules:",
+    "- Prefer matching the user's EXISTING tags by exact name whenever they fit.",
+    allowNewTags
+      ? "- If no existing tag fits well, propose 1-2 short, lowercase, reusable new tag names (1-2 words, e.g. 'vue', 'ai-agents', 'cli', 'ui-kit', 'database'). Reuse the same new tag names across similar repos in this batch."
+      : "- Do NOT propose any new tags; leave newTagNames empty.",
+    "- Assign 1 to 3 total tags per repo. Keep reason concise (max 12 words).",
+    "- Return one suggestion entry for each input repoId.",
+  ].join("\n");
+
+  const prompt = [
+    "## Existing User Tags",
+    existingTagList,
+    "",
+    "## Repositories to Tag (JSON lines)",
+    repoSummaries,
+  ].join("\n");
+
+  const result = await generateAiObject({
+    system,
+    prompt,
+    schema: aiTaggingSchema,
+    temperature: 0.2,
+  });
+
+  const repoById = new Map(targetStars.map((s) => [s.repoId, s.repository]));
+
+  return result.suggestions
+    .map((item) => {
+      const repo = repoById.get(item.repoId);
+      if (!repo) return null;
+
+      const matchedTagIds = new Set<string>();
+      const newTags = new Set<string>();
+
+      for (const rawName of item.existingTagNames) {
+        const cleaned = rawName.trim();
+        if (!cleaned) continue;
+        const match =
+          tagByLowerName.get(cleaned.toLowerCase()) ?? tagBySlug.get(slugify(cleaned));
+        if (match) {
+          matchedTagIds.add(match.id);
+        } else if (allowNewTags) {
+          newTags.add(cleaned.toLowerCase());
+        }
+      }
+
+      if (allowNewTags) {
+        for (const rawNew of item.newTagNames) {
+          const cleaned = rawNew.trim().toLowerCase();
+          if (!cleaned || cleaned.length > 40) continue;
+          const match = tagByLowerName.get(cleaned) ?? tagBySlug.get(slugify(cleaned));
+          if (match) {
+            matchedTagIds.add(match.id);
+          } else {
+            newTags.add(cleaned);
+          }
+        }
+      }
+
+      if (matchedTagIds.size === 0 && newTags.size === 0) return null;
+
+      return {
+        repoId: repo.id,
+        fullName: repo.fullName,
+        description: repo.description,
+        language: repo.language,
+        existingTagIds: [...matchedTagIds],
+        suggestedNewTags: [...newTags].slice(0, 3),
+        reason: item.reason.trim(),
+      } satisfies AiTagSuggestion;
+    })
+    .filter((x): x is AiTagSuggestion => x !== null);
+}
+
+export async function applyAiTagSuggestions(
+  userId: string,
+  assignments: Array<{
+    repoId: string;
+    existingTagIds: string[];
+    newTagNames: string[];
+  }>,
+): Promise<{ tagsCreated: number; reposTagged: number; assignmentsCreated: number }> {
+  const db = useDatabase();
+
+  const [existingTags, userStars, maxOrderRow] = await Promise.all([
+    db.select().from(tag).where(eq(tag.userId, userId)),
+    db
+      .select({ repoId: star.repoId })
+      .from(star)
+      .where(eq(star.userId, userId)),
+    db
+      .select({ maxOrder: sql<number>`coalesce(max(${tag.sortOrder}), -1)::int` })
+      .from(tag)
+      .where(eq(tag.userId, userId))
+      .then((rows) => rows[0]),
+  ]);
+
+  const validRepoIds = new Set(userStars.map((s) => s.repoId));
+  const validTagIds = new Set(existingTags.map((t) => t.id));
+  const slugToTagId = new Map(existingTags.map((t) => [t.slug, t.id]));
+  let nextSortOrder = (maxOrderRow?.maxOrder ?? -1) + 1;
+  let tagsCreated = 0;
+
+  const links: Array<{ userId: string; repoId: string; tagId: string }> = [];
+  const taggedRepos = new Set<string>();
+
+  for (const item of assignments) {
+    if (!validRepoIds.has(item.repoId)) continue;
+
+    for (const tagId of item.existingTagIds) {
+      if (!validTagIds.has(tagId)) continue;
+      links.push({ userId, repoId: item.repoId, tagId });
+      taggedRepos.add(item.repoId);
+    }
+
+    for (const rawName of item.newTagNames) {
+      const cleaned = rawName.trim();
+      if (!cleaned) continue;
+      const slug = slugify(cleaned);
+      if (!slug) continue;
+
+      let tagId = slugToTagId.get(slug);
+      if (!tagId) {
+        tagId = randomUUID();
+        const color = TAG_COLORS[nextSortOrder % TAG_COLORS.length] ?? "#38bdf8";
+        await db.insert(tag).values({
+          id: tagId,
+          userId,
+          name: cleaned,
+          slug,
+          color,
+          sortOrder: nextSortOrder,
+        });
+        slugToTagId.set(slug, tagId);
+        validTagIds.add(tagId);
+        nextSortOrder++;
+        tagsCreated++;
+      }
+
+      links.push({ userId, repoId: item.repoId, tagId });
+      taggedRepos.add(item.repoId);
+    }
+  }
+
+  for (let i = 0; i < links.length; i += 250) {
+    await db
+      .insert(starTag)
+      .values(links.slice(i, i + 250))
+      .onConflictDoNothing();
+  }
+
+  await publishUserEvent(userId, "star:updated", {
+    source: "ai-auto-tag",
+    tagsCreated,
+    reposTagged: taggedRepos.size,
+  });
+
+  return {
+    tagsCreated,
+    reposTagged: taggedRepos.size,
+    assignmentsCreated: links.length,
   };
 }
