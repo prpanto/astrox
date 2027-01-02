@@ -10,6 +10,7 @@ import type {
   AskStarsResponse,
   AskStarsSource,
   DuplicateCluster,
+  RepoSummaryResult,
   SemanticSearchResult,
   SimilarRepoItem,
 } from "~~/shared/types/astral";
@@ -901,4 +902,141 @@ export async function applyAiTagSuggestions(
     reposTagged: taggedRepos.size,
     assignmentsCreated: links.length,
   };
+}
+
+export async function getCachedRepositorySummary(
+  userId: string,
+  repoId: string,
+): Promise<RepoSummaryResult | null> {
+  const db = useDatabase();
+  const row = await db.query.star.findFirst({
+    where: and(eq(star.userId, userId), eq(star.repoId, repoId)),
+    with: { repository: true },
+  });
+
+  if (!row || !row.repository.aiSummary) return null;
+
+  return {
+    summary: row.repository.aiSummary,
+    generatedAt: (row.repository.aiSummaryAt ?? row.repository.updatedAt).toISOString(),
+    cached: true,
+  };
+}
+
+export async function generateRepositorySummary(
+  userId: string,
+  repoId: string,
+  options: {
+    forceRefresh?: boolean;
+    readmeText?: string | null;
+  } = {},
+): Promise<RepoSummaryResult> {
+  if (!isAiConfigured()) {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "AI is not configured. Add GEMINI_API_KEY to your environment variables.",
+    });
+  }
+
+  const db = useDatabase();
+  const row = await db.query.star.findFirst({
+    where: and(eq(star.userId, userId), eq(star.repoId, repoId)),
+    with: { repository: true },
+  });
+
+  if (!row) {
+    throw createError({
+      statusCode: 404,
+      statusMessage: "Starred repository not found.",
+    });
+  }
+
+  const repo = row.repository;
+  if (!options.forceRefresh && repo.aiSummary) {
+    return {
+      summary: repo.aiSummary,
+      generatedAt: (repo.aiSummaryAt ?? repo.updatedAt).toISOString(),
+      cached: true,
+    };
+  }
+
+  const readmeExcerpt = (options.readmeText ?? repo.readme ?? "").slice(0, 10_000);
+
+  const system = [
+    "You write crisp developer TL;DR summaries of GitHub repositories.",
+    "Output exactly 3 concise Markdown bullets:",
+    "- **What it does:** one sentence explaining the core purpose.",
+    "- **Stack & fit:** key language/ecosystem and best use case.",
+    "- **Highlights / caveats:** standout capabilities, tradeoffs, or maintenance warnings (explicitly note if archived).",
+    "Keep the entire summary under 90 words. No preamble or closing text.",
+  ].join("\n");
+
+  const prompt = [
+    `Repository: ${repo.fullName}`,
+    `Language: ${repo.language || "Unknown"} | Stars: ${repo.stars.toLocaleString()} | Archived: ${repo.archived ? "Yes" : "No"}`,
+    `Description: ${repo.description || "None"}`,
+    repo.topics.length ? `Topics: ${repo.topics.join(", ")}` : "",
+    readmeExcerpt ? `\nREADME excerpt:\n${readmeExcerpt}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const summary = await generateAiText({
+    system,
+    prompt,
+    temperature: 0.25,
+    maxOutputTokens: 350,
+  });
+
+  const now = new Date();
+  await db
+    .update(repository)
+    .set({
+      aiSummary: summary,
+      aiSummaryAt: now,
+    })
+    .where(eq(repository.id, repo.id));
+
+  return {
+    summary,
+    generatedAt: now.toISOString(),
+    cached: false,
+  };
+}
+
+export async function summarizeReleaseNotes(input: {
+  repoFullName: string;
+  tagName: string;
+  releaseName: string;
+  body: string;
+}): Promise<string> {
+  if (!isAiConfigured()) {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "AI is not configured. Add GEMINI_API_KEY to your environment variables.",
+    });
+  }
+
+  const system = [
+    "You summarize GitHub release notes for busy developers.",
+    "Output 3 to 5 concise Markdown bullets highlighting:",
+    "- Major new features or improvements",
+    "- Important bug fixes or performance changes",
+    "- **Breaking changes** (call these out explicitly if present; omit if none)",
+    "Keep it under 120 words. No intro or outro text.",
+  ].join("\n");
+
+  const prompt = [
+    `Repository: ${input.repoFullName}`,
+    `Release: ${input.releaseName} (${input.tagName})`,
+    "",
+    input.body.slice(0, 8000),
+  ].join("\n");
+
+  return await generateAiText({
+    system,
+    prompt,
+    temperature: 0.2,
+    maxOutputTokens: 400,
+  });
 }

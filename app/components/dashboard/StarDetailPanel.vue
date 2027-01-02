@@ -2,6 +2,7 @@
 import type { TabsItem } from "@nuxt/ui";
 import type {
   GitHubRelease,
+  RepoSummaryResult,
   SimilarRepoItem,
   StarredRepo,
   TagItem,
@@ -73,6 +74,84 @@ const similarQuery = useQuery<SimilarRepoItem[]>({
     ),
   staleTime: 1000 * 60 * 10,
 });
+
+const summaryQuery = useQuery<RepoSummaryResult | null>({
+  key: () => ["ai", "summary", currentRepoId.value],
+  enabled: () => import.meta.client && Boolean(currentRepoId.value),
+  query: () =>
+    requestFetch<RepoSummaryResult | null>(
+      `/api/stars/${encodeURIComponent(currentRepoId.value)}/summary`,
+    ),
+  staleTime: 1000 * 60 * 30,
+});
+
+const generatingSummary = shallowRef(false);
+const releaseSummaries = ref<Record<number, string>>({});
+const summarizingReleaseId = shallowRef<number | null>(null);
+
+watch(currentRepoId, () => {
+  releaseSummaries.value = {};
+  summarizingReleaseId.value = null;
+});
+
+async function generateSummary(refresh = false) {
+  if (!star || generatingSummary.value) return;
+  generatingSummary.value = true;
+  try {
+    const queryCache = useQueryCache();
+    const res = await $fetch<RepoSummaryResult>(
+      `/api/stars/${encodeURIComponent(star.id)}/summary`,
+      {
+        method: "POST",
+        body: { refresh },
+      },
+    );
+    queryCache.setQueryData(["ai", "summary", star.id], res);
+  } catch (error) {
+    toast.add({
+      title: "Could not summarize README",
+      description:
+        (error as { data?: { statusMessage?: string }; message?: string })?.data?.statusMessage ||
+        (error instanceof Error ? error.message : "AI request failed."),
+      color: "error",
+    });
+  } finally {
+    generatingSummary.value = false;
+  }
+}
+
+async function summarizeRelease(release: GitHubRelease) {
+  if (!star || !release.body || summarizingReleaseId.value !== null) return;
+  summarizingReleaseId.value = release.id;
+  try {
+    const res = await $fetch<{ summary: string }>(
+      `/api/stars/${encodeURIComponent(star.id)}/release-summary`,
+      {
+        method: "POST",
+        body: {
+          repoFullName: star.fullName,
+          tagName: release.tagName,
+          releaseName: release.name,
+          body: release.body,
+        },
+      },
+    );
+    releaseSummaries.value = {
+      ...releaseSummaries.value,
+      [release.id]: res.summary,
+    };
+  } catch (error) {
+    toast.add({
+      title: "Could not summarize release",
+      description:
+        (error as { data?: { statusMessage?: string }; message?: string })?.data?.statusMessage ||
+        (error instanceof Error ? error.message : "AI request failed."),
+      color: "error",
+    });
+  } finally {
+    summarizingReleaseId.value = null;
+  }
+}
 
 const refreshingReadme = shallowRef(false);
 
@@ -406,7 +485,59 @@ function formatDate(iso: string | null | undefined): string {
       </div>
 
       <!-- Active Tab Content -->
-      <div v-if="activeTab === 'readme'" class="flex-1 overflow-y-auto p-6">
+      <div v-if="activeTab === 'readme'" class="flex-1 overflow-y-auto p-6 space-y-5">
+        <!-- Cached AI TL;DR Card -->
+        <div class="max-w-4xl">
+          <div
+            v-if="summaryQuery.data.value?.summary"
+            class="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-1.5 text-xs font-semibold text-primary">
+                <UIcon name="i-lucide-sparkles" class="size-3.5" />
+                <span>AI TL;DR</span>
+                <UBadge
+                  v-if="summaryQuery.data.value.cached"
+                  label="Cached"
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                />
+              </div>
+              <UTooltip text="Regenerate TL;DR">
+                <UButton
+                  icon="i-lucide-refresh-cw"
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  :loading="generatingSummary"
+                  @click="generateSummary(true)"
+                />
+              </UTooltip>
+            </div>
+            <DashboardMarkdownView :content="summaryQuery.data.value.summary" />
+          </div>
+
+          <div
+            v-else
+            class="rounded-lg border border-dashed border-default bg-elevated/30 px-3.5 py-2 flex items-center justify-between gap-2"
+          >
+            <span class="text-xs text-muted flex items-center gap-1.5">
+              <UIcon name="i-lucide-sparkles" class="size-3.5 text-primary shrink-0" />
+              Get a 3-bullet AI summary of this repository (cached for future visits)
+            </span>
+            <UButton
+              label="Summarize"
+              icon="i-lucide-sparkles"
+              size="xs"
+              color="primary"
+              variant="soft"
+              :loading="generatingSummary"
+              @click="generateSummary(false)"
+            />
+          </div>
+        </div>
+
         <div v-if="readmeQuery.isPending.value" class="space-y-4 max-w-3xl">
           <USkeleton class="h-8 w-2/3" />
           <USkeleton class="h-4 w-full" />
@@ -482,6 +613,16 @@ function formatDate(iso: string | null | undefined): string {
               </div>
 
               <div class="flex items-center gap-2 text-xs text-muted">
+                <UButton
+                  v-if="release.body && release.body.length > 180 && !releaseSummaries[release.id]"
+                  label="AI Summary"
+                  icon="i-lucide-sparkles"
+                  size="xs"
+                  color="primary"
+                  variant="ghost"
+                  :loading="summarizingReleaseId === release.id"
+                  @click="summarizeRelease(release)"
+                />
                 <UAvatar
                   v-if="release.author?.avatar"
                   :src="release.author.avatar"
@@ -490,6 +631,17 @@ function formatDate(iso: string | null | undefined): string {
                 />
                 <span>{{ formatDate(release.publishedAt) }}</span>
               </div>
+            </div>
+
+            <div
+              v-if="releaseSummaries[release.id]"
+              class="rounded-lg border border-primary/25 bg-primary/5 p-3 space-y-1.5"
+            >
+              <div class="flex items-center gap-1.5 text-[11px] font-semibold text-primary">
+                <UIcon name="i-lucide-sparkles" class="size-3" />
+                Release Highlights
+              </div>
+              <DashboardMarkdownView :content="releaseSummaries[release.id]!" />
             </div>
 
             <DashboardMarkdownView
