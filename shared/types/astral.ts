@@ -134,7 +134,9 @@ export type RealtimeEventType =
   | "tag:deleted"
   | "tags:reordered"
   | "predicate:changed"
-  | "data:imported";
+  | "data:imported"
+  | "ai:index-progress"
+  | "ai:indexed";
 
 export interface SyncProgressPayload {
   page: number;
@@ -185,4 +187,101 @@ export interface AstralExportPayload {
     rules: PredicateRule[];
     sortOrder: number;
   }>;
+}
+
+export interface AiStatus {
+  configured: boolean;
+  provider: string;
+  embeddingModel: string;
+  chatModel: string;
+  totalRepos: number;
+  indexedRepos: number;
+  pendingRepos: number;
+}
+
+export interface AiIndexResult {
+  processed: number;
+  indexedRepos: number;
+  pendingRepos: number;
+  totalRepos: number;
+}
+
+export interface SemanticSearchResult {
+  repoId: string;
+  score: number; // 0..1 combined hybrid score
+  vectorScore: number; // 0..1 cosine similarity
+}
+
+export interface AskStarsSource {
+  repoId: string;
+  fullName: string;
+  description: string | null;
+  language: string | null;
+  stars: number;
+  url: string;
+  similarity: number;
+}
+
+export interface AskStarsMessage {
+  role: "user" | "assistant";
+  content: string;
+  sources?: AskStarsSource[];
+}
+
+export interface AskStarsResponse {
+  answer: string;
+  sources: AskStarsSource[];
+}
+
+export interface SimilarRepoItem {
+  repoId: string;
+  fullName: string;
+  name: string;
+  description: string | null;
+  language: string | null;
+  stars: number;
+  archived: boolean;
+  ownerAvatar: string;
+  similarity: number;
+}
+
+export interface DuplicateCluster {
+  id: string;
+  avgSimilarity: number;
+  sharedTopics: string[];
+  repos: Array<{
+    repoId: string;
+    fullName: string;
+    description: string | null;
+    language: string | null;
+    stars: number;
+    archived: boolean;
+    repositoryPushedAt: string | null;
+    ownerAvatar: string;
+    url: string;
+  }>;
+}
+
+export interface AiTagSuggestion {
+  repoId: string;
+  fullName: string;
+  description: string | null;
+  language: string | null;
+  existingTagIds: string[];
+  suggestedNewTags: string[];
+  reason: string;
+}
+
+export interface RepoSummaryResult {
+  summary: string;
+  generatedAt: string;
+  cached: boolean;
+}
+
+export interface GeneratedPredicateDraft {
+  name: string;
+  description: string | null;
+  icon: string;
+  matchMode: "all" | "any";
+  rules: PredicateRule[];
 }

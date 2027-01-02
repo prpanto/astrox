@@ -15,6 +15,7 @@
     "prepare": "skills-npm"
   },
   "dependencies": {
+    "@ai-sdk/google": "^4.0.150",
     "@neon/auth": "^0.10.0",
     "@neon/config": "^1.20.2",
     "@neon/env": "^2.2.3",
@@ -25,6 +26,7 @@
     "@pinia/colada-nuxt": "^1.2.2",
     "@pinia/nuxt": "^1.0.4",
     "@tanstack/vue-virtual": "^3.14.6",
+    "ai": "^7.1.23",
     "awilix": "^14.0.2",
     "better-auth": "^1.7.32",
     "dompurify": "^3.5.2",

@@ -14,6 +14,8 @@ const REALTIME_EVENTS: RealtimeEventType[] = [
   "tags:reordered",
   "predicate:changed",
   "data:imported",
+  "ai:index-progress",
+  "ai:indexed",
 ];
 
 export function useRealtimeSync() {
@@ -89,6 +91,9 @@ export function useRealtimeSync() {
           void queryCache.invalidateQueries({ key: [...ASTRAL_QUERY_KEYS.stars] });
           void queryCache.invalidateQueries({ key: [...ASTRAL_QUERY_KEYS.tags] });
           void queryCache.invalidateQueries({ key: [...ASTRAL_QUERY_KEYS.predicates] });
+          break;
+        case "ai:indexed":
+          void queryCache.invalidateQueries({ key: ["ai", "status"] });
           break;
       }
     });
