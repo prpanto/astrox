@@ -30,6 +30,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
   const shortcutsOpen = shallowRef(false);
   const autoTopicsOpen = shallowRef(false);
   const insightsOpen = shallowRef(false);
+  const askAiOpen = shallowRef(false);
 
   function selectView(view: ActiveView) {
     activeView.value = view;
@@ -118,6 +119,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     shortcutsOpen,
     autoTopicsOpen,
     insightsOpen,
+    askAiOpen,
     selectView,
     clearFilters,
     selectRepo,

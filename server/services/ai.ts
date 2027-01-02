@@ -1,8 +1,11 @@
-import { and, cosineDistance, eq, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, cosineDistance, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { repository, star } from "~~/database/schema";
 import type {
   AiIndexResult,
   AiStatus,
+  AskStarsMessage,
+  AskStarsResponse,
+  AskStarsSource,
   SemanticSearchResult,
 } from "~~/shared/types/astral";
 import {
@@ -10,6 +13,7 @@ import {
   AI_EMBEDDING_MODEL_KEY,
   embedDocuments,
   embedSearchQuery,
+  generateAiText,
   isAiConfigured,
 } from "#server/utils/ai";
 import useDatabase from "#server/utils/database";
@@ -275,5 +279,118 @@ export async function semanticSearchUserStars(
     results: scored,
     indexedRepos: status.indexedRepos,
     totalRepos: status.totalRepos,
+  };
+}
+
+export async function askUserStars(
+  userId: string,
+  question: string,
+  history: AskStarsMessage[] = [],
+): Promise<AskStarsResponse> {
+  if (!isAiConfigured()) {
+    throw createError({
+      statusCode: 503,
+      statusMessage: "AI is not configured. Add GEMINI_API_KEY to your environment variables.",
+    });
+  }
+
+  const searchRes = await semanticSearchUserStars(userId, question, 14);
+  if (searchRes.indexedRepos === 0) {
+    throw createError({
+      statusCode: 400,
+      statusMessage:
+        "No repositories are indexed yet. Index your starred repositories first to ask questions.",
+    });
+  }
+
+  if (searchRes.results.length === 0) {
+    return {
+      answer:
+        "I couldn't find any strongly matching repositories in your indexed GitHub stars for that query. Try rephrasing or indexing the rest of your stars.",
+      sources: [],
+    };
+  }
+
+  const db = useDatabase();
+  const repoIds = searchRes.results.map((r) => r.repoId);
+  const scoreById = new Map(searchRes.results.map((r) => [r.repoId, r.score]));
+
+  const rows = await db.query.star.findMany({
+    where: and(eq(star.userId, userId), inArray(star.repoId, repoIds)),
+    with: {
+      repository: true,
+      starTags: {
+        with: {
+          tag: true,
+        },
+      },
+    },
+  });
+
+  const rowMap = new Map(rows.map((row) => [row.repoId, row]));
+  const ordered = repoIds
+    .map((id) => rowMap.get(id))
+    .filter((row): row is NonNullable<typeof row> => Boolean(row));
+
+  const sources: AskStarsSource[] = ordered.map((row) => ({
+    repoId: row.repository.id,
+    fullName: row.repository.fullName,
+    description: row.repository.description,
+    language: row.repository.language,
+    stars: row.repository.stars,
+    url: row.repository.url,
+    similarity: scoreById.get(row.repoId) ?? 0,
+  }));
+
+  const contextLines = ordered.map((row, idx) => {
+    const r = row.repository;
+    const tagNames = row.starTags.map((st) => st.tag.name);
+    const meta = [
+      r.language ? `Lang: ${r.language}` : null,
+      `Stars: ${r.stars.toLocaleString()}`,
+      r.archived ? "ARCHIVED" : null,
+      r.topics.length ? `Topics: ${r.topics.slice(0, 8).join(", ")}` : null,
+      tagNames.length ? `User tags: ${tagNames.join(", ")}` : null,
+    ]
+      .filter(Boolean)
+      .join(" | ");
+
+    return `[${idx + 1}] ${r.fullName} (${r.url})\n${meta}\nDescription: ${r.description || "No description"}`;
+  });
+
+  const recentHistory = history
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "User" : "Assistant"}: ${m.content}`)
+    .join("\n\n");
+
+  const system = [
+    "You are Astrox AI, an expert assistant that answers questions EXCLUSIVELY using the user's starred GitHub repositories provided below.",
+    "Rules:",
+    "- Respond in the same language as the user's question (e.g., Greek if asked in Greek, English if asked in English).",
+    "- Recommend, compare, or build tech stacks ONLY from the repositories listed in the provided context. Never invent or mention repositories that are not in the context.",
+    "- Link repositories in Markdown using [owner/name](url).",
+    "- Mention key signals like star count, primary language, and warn if a repo is ARCHIVED.",
+    "- Be concise, structured with clear bullet points, and directly actionable.",
+  ].join("\n");
+
+  const prompt = [
+    "## Relevant Starred Repositories",
+    contextLines.join("\n\n"),
+    recentHistory ? `## Previous Conversation\n${recentHistory}` : "",
+    `## User Question\n${question.trim()}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const answer = await generateAiText({
+    system,
+    prompt,
+    temperature: 0.3,
+    maxOutputTokens: 1400,
+  });
+
+  return {
+    answer,
+    sources,
   };
 }

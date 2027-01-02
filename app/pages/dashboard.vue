@@ -44,6 +44,7 @@ const {
   shortcutsOpen,
   autoTopicsOpen,
   insightsOpen,
+  askAiOpen,
 } = storeToRefs(store);
 
 const {
@@ -491,6 +492,14 @@ const userMenuItems = computed<DropdownMenuItem[][]>(() => [
       },
     },
     {
+      label: "Ask My Stars (AI)",
+      icon: "i-lucide-bot",
+      kbds: ["A"],
+      onSelect: () => {
+        askAiOpen.value = true;
+      },
+    },
+    {
       label: aiIndexing.value ? "Pause AI Indexing" : "Index Stars for AI",
       icon: "i-lucide-sparkles",
       onSelect: () => {
@@ -570,6 +579,14 @@ const searchGroups = computed<CommandPaletteGroup[]>(() => [
         icon: "i-lucide-wand-sparkles",
         onSelect: () => {
           autoTopicsOpen.value = true;
+        },
+      },
+      {
+        label: "Ask My Stars (AI RAG & Stack Builder)",
+        icon: "i-lucide-bot",
+        kbds: ["A"],
+        onSelect: () => {
+          askAiOpen.value = true;
         },
       },
       {
@@ -814,6 +831,9 @@ defineShortcuts({
   l: () => {
     if (selectedStar.value) activeDetailTab.value = "releases";
   },
+  a: () => {
+    askAiOpen.value = true;
+  },
   t: () => {
     if (selectedStar.value) detailPanelRef.value?.focusTagInput();
   },
@@ -968,6 +988,16 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
           </template>
 
           <template #right>
+            <UTooltip text="Ask My Stars AI (a)">
+              <UButton
+                icon="i-lucide-bot"
+                color="primary"
+                variant="ghost"
+                size="sm"
+                @click="askAiOpen = true"
+              />
+            </UTooltip>
+
             <UDropdownMenu :items="sortMenuItems">
               <UTooltip text="Sort repositories">
                 <UButton
@@ -1367,6 +1397,15 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
     />
 
     <DashboardShortcutsModal v-model:open="shortcutsOpen" />
+
+    <DashboardAskStarsModal
+      v-model:open="askAiOpen"
+      :ai-status="aiStatus"
+      :indexing="aiIndexing"
+      @select-repo="(repoId) => store.selectRepo(repoId)"
+      @start-index="indexAllPending()"
+      @stop-index="stopIndexing()"
+    />
 
     <!-- Confirm Bulk Unstar Modal -->
     <UModal

@@ -10,6 +10,7 @@ const shortcuts = [
   { keys: ["R"], description: "Switch to README tab" },
   { keys: ["L"], description: "Switch to Releases tab" },
   { keys: ["O"], description: "Open selected repository on GitHub" },
+  { keys: ["A"], description: "Open Ask My Stars AI assistant" },
   { keys: ["S"], description: "Quick sync stars from GitHub" },
   { keys: ["Shift", "Click"], description: "Select a range of repositories for bulk actions" },
   { keys: ["?"], description: "Show keyboard shortcuts" },
