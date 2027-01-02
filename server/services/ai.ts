@@ -6,6 +6,7 @@ import type {
   AskStarsMessage,
   AskStarsResponse,
   AskStarsSource,
+  DuplicateCluster,
   SemanticSearchResult,
   SimilarRepoItem,
 } from "~~/shared/types/astral";
@@ -456,4 +457,207 @@ export async function getSimilarStarredRepositories(
       similarity: Number(Math.max(0, Math.min(1, 1 - Number(row.distance ?? 1))).toFixed(4)),
     }))
     .filter((item) => item.similarity >= 0.55);
+}
+
+export async function findDuplicateRepositoryClusters(
+  userId: string,
+  threshold = 0.8,
+  limit = 25,
+): Promise<{
+  clusters: DuplicateCluster[];
+  indexedRepos: number;
+  totalRepos: number;
+}> {
+  const status = await getAiStatus(userId);
+  if (status.indexedRepos < 2) {
+    return {
+      clusters: [],
+      indexedRepos: status.indexedRepos,
+      totalRepos: status.totalRepos,
+    };
+  }
+
+  const safeThreshold = Math.min(0.95, Math.max(0.65, threshold));
+  const db = useDatabase();
+
+  const pairResult = await db.execute(sql`
+    WITH user_repos AS (
+      SELECT r.id, r.stars, r.embedding
+      FROM "star" s
+      INNER JOIN "repository" r ON r.id = s.repo_id
+      WHERE s.user_id = ${userId}
+        AND r.embedding IS NOT NULL
+        AND r.embedding_model = ${AI_EMBEDDING_MODEL_KEY}
+      ORDER BY r.stars DESC
+      LIMIT 1500
+    )
+    SELECT
+      a.id AS id_a,
+      b.id AS id_b,
+      (1 - (a.embedding <=> b.embedding))::float AS similarity
+    FROM user_repos a
+    CROSS JOIN LATERAL (
+      SELECT r.id, r.embedding
+      FROM "repository" r
+      INNER JOIN "star" s2 ON s2.repo_id = r.id AND s2.user_id = ${userId}
+      WHERE r.id > a.id
+        AND r.embedding IS NOT NULL
+        AND r.embedding_model = ${AI_EMBEDDING_MODEL_KEY}
+      ORDER BY r.embedding <=> a.embedding
+      LIMIT 4
+    ) b
+    WHERE (1 - (a.embedding <=> b.embedding)) >= ${safeThreshold}
+    ORDER BY similarity DESC
+    LIMIT 240
+  `);
+
+  const pairs = (pairResult.rows as Array<{ id_a: string; id_b: string; similarity: number }>)
+    .map((p) => ({
+      a: String(p.id_a),
+      b: String(p.id_b),
+      similarity: Number(p.similarity),
+    }))
+    .filter((p) => p.a && p.b && p.a !== p.b);
+
+  if (pairs.length === 0) {
+    return {
+      clusters: [],
+      indexedRepos: status.indexedRepos,
+      totalRepos: status.totalRepos,
+    };
+  }
+
+  // Union-Find clustering with max cluster size cap so unrelated items don't chain together
+  const parent = new Map<string, string>();
+  const size = new Map<string, number>();
+
+  function find(x: string): string {
+    const p = parent.get(x) ?? x;
+    if (p === x) {
+      parent.set(x, x);
+      return x;
+    }
+    const root = find(p);
+    parent.set(x, root);
+    return root;
+  }
+
+  for (const pair of pairs) {
+    const ra = find(pair.a);
+    const rb = find(pair.b);
+    if (ra === rb) continue;
+    const sa = size.get(ra) ?? 1;
+    const sb = size.get(rb) ?? 1;
+    if (sa + sb > 6) continue;
+    parent.set(rb, ra);
+    size.set(ra, sa + sb);
+  }
+
+  const groupMembers = new Map<string, Set<string>>();
+  const groupSims = new Map<string, number[]>();
+
+  for (const pair of pairs) {
+    const root = find(pair.a);
+    if (root !== find(pair.b)) continue;
+    let members = groupMembers.get(root);
+    if (!members) {
+      members = new Set();
+      groupMembers.set(root, members);
+    }
+    members.add(pair.a);
+    members.add(pair.b);
+
+    let sims = groupSims.get(root);
+    if (!sims) {
+      sims = [];
+      groupSims.set(root, sims);
+    }
+    sims.push(pair.similarity);
+  }
+
+  const allRepoIds = new Set<string>();
+  for (const members of groupMembers.values()) {
+    if (members.size >= 2) {
+      for (const id of members) allRepoIds.add(id);
+    }
+  }
+
+  if (allRepoIds.size === 0) {
+    return {
+      clusters: [],
+      indexedRepos: status.indexedRepos,
+      totalRepos: status.totalRepos,
+    };
+  }
+
+  const repoRows = await db
+    .select({
+      id: repository.id,
+      fullName: repository.fullName,
+      description: repository.description,
+      language: repository.language,
+      stars: repository.stars,
+      archived: repository.archived,
+      repositoryPushedAt: repository.repositoryPushedAt,
+      ownerAvatar: repository.ownerAvatar,
+      url: repository.url,
+      topics: repository.topics,
+    })
+    .from(repository)
+    .where(inArray(repository.id, [...allRepoIds]));
+
+  const repoMap = new Map(repoRows.map((r) => [r.id, r]));
+
+  const clusters: DuplicateCluster[] = [];
+  for (const [root, members] of groupMembers.entries()) {
+    if (members.size < 2) continue;
+    const repos = [...members]
+      .map((id) => repoMap.get(id))
+      .filter((r): r is NonNullable<typeof r> => Boolean(r))
+      .sort((a, b) => b.stars - a.stars);
+
+    if (repos.length < 2) continue;
+
+    const topicCounts = new Map<string, number>();
+    for (const r of repos) {
+      for (const topic of r.topics ?? []) {
+        topicCounts.set(topic, (topicCounts.get(topic) ?? 0) + 1);
+      }
+    }
+    const sharedTopics = [...topicCounts.entries()]
+      .filter(([, count]) => count >= 2)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([topic]) => topic);
+
+    const sims = groupSims.get(root) ?? [safeThreshold];
+    const avgSimilarity = sims.reduce((acc, v) => acc + v, 0) / sims.length;
+
+    clusters.push({
+      id: root,
+      avgSimilarity: Number(avgSimilarity.toFixed(4)),
+      sharedTopics,
+      repos: repos.map((r) => ({
+        repoId: r.id,
+        fullName: r.fullName,
+        description: r.description,
+        language: r.language,
+        stars: r.stars,
+        archived: r.archived,
+        repositoryPushedAt: r.repositoryPushedAt?.toISOString() ?? null,
+        ownerAvatar: r.ownerAvatar,
+        url: r.url,
+      })),
+    });
+  }
+
+  clusters.sort(
+    (a, b) => b.avgSimilarity - a.avgSimilarity || b.repos.length - a.repos.length,
+  );
+
+  return {
+    clusters: clusters.slice(0, limit),
+    indexedRepos: status.indexedRepos,
+    totalRepos: status.totalRepos,
+  };
 }

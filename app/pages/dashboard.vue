@@ -45,6 +45,7 @@ const {
   autoTopicsOpen,
   insightsOpen,
   askAiOpen,
+  duplicatesOpen,
 } = storeToRefs(store);
 
 const {
@@ -508,6 +509,13 @@ const userMenuItems = computed<DropdownMenuItem[][]>(() => [
       },
     },
     {
+      label: "Find Overlapping / Duplicates",
+      icon: "i-lucide-layers",
+      onSelect: () => {
+        duplicatesOpen.value = true;
+      },
+    },
+    {
       label: "Library Insights",
       icon: "i-lucide-bar-chart-3",
       onSelect: () => {
@@ -600,6 +608,13 @@ const searchGroups = computed<CommandPaletteGroup[]>(() => [
         onSelect: () => {
           if (aiIndexing.value) stopIndexing();
           else void indexAllPending();
+        },
+      },
+      {
+        label: "Find Overlapping / Duplicate Stars (AI)",
+        icon: "i-lucide-layers",
+        onSelect: () => {
+          duplicatesOpen.value = true;
         },
       },
       {
@@ -1139,6 +1154,25 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
           </div>
         </div>
 
+        <!-- Cleanup View Overlap Detector Strip -->
+        <div
+          v-if="activeView.type === 'cleanup'"
+          class="px-4 py-2 bg-warning/10 border-b border-warning/20 flex items-center justify-between gap-2 text-xs"
+        >
+          <span class="text-toned flex items-center gap-1.5 truncate">
+            <UIcon name="i-lucide-layers" class="size-3.5 text-warning shrink-0" />
+            Spot duplicate tools doing the same job
+          </span>
+          <UButton
+            label="Find Overlaps"
+            icon="i-lucide-sparkles"
+            size="xs"
+            color="warning"
+            variant="soft"
+            @click="duplicatesOpen = true"
+          />
+        </div>
+
         <!-- Bulk Action Bar -->
         <div
           v-if="bulkSelectedIds.length > 0"
@@ -1404,6 +1438,17 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
       :ai-status="aiStatus"
       :indexing="aiIndexing"
       @select-repo="(repoId) => store.selectRepo(repoId)"
+      @start-index="indexAllPending()"
+      @stop-index="stopIndexing()"
+    />
+
+    <DashboardDuplicatesModal
+      v-model:open="duplicatesOpen"
+      :ai-status="aiStatus"
+      :indexing="aiIndexing"
+      :unstarring="unstarRepoMutation.isLoading.value"
+      @select-repo="(repoId) => store.selectRepo(repoId)"
+      @unstar="handleUnstar"
       @start-index="indexAllPending()"
       @stop-index="stopIndexing()"
     />
