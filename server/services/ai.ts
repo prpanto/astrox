@@ -7,6 +7,7 @@ import type {
   AskStarsResponse,
   AskStarsSource,
   SemanticSearchResult,
+  SimilarRepoItem,
 } from "~~/shared/types/astral";
 import {
   AI_CHAT_MODEL_ID,
@@ -393,4 +394,66 @@ export async function askUserStars(
     answer,
     sources,
   };
+}
+
+export async function getSimilarStarredRepositories(
+  userId: string,
+  repoId: string,
+  limit = 5,
+): Promise<SimilarRepoItem[]> {
+  const db = useDatabase();
+
+  const [source] = await db
+    .select({
+      embedding: repository.embedding,
+      embeddingModel: repository.embeddingModel,
+    })
+    .from(repository)
+    .where(eq(repository.id, repoId))
+    .limit(1);
+
+  if (!source?.embedding || source.embeddingModel !== AI_EMBEDDING_MODEL_KEY) {
+    return [];
+  }
+
+  const distance = cosineDistance(repository.embedding, source.embedding);
+
+  const rows = await db
+    .select({
+      repoId: repository.id,
+      fullName: repository.fullName,
+      name: repository.name,
+      description: repository.description,
+      language: repository.language,
+      stars: repository.stars,
+      archived: repository.archived,
+      ownerAvatar: repository.ownerAvatar,
+      distance,
+    })
+    .from(star)
+    .innerJoin(repository, eq(star.repoId, repository.id))
+    .where(
+      and(
+        eq(star.userId, userId),
+        ne(repository.id, repoId),
+        isNotNull(repository.embedding),
+        eq(repository.embeddingModel, AI_EMBEDDING_MODEL_KEY),
+      ),
+    )
+    .orderBy(distance)
+    .limit(limit);
+
+  return rows
+    .map((row) => ({
+      repoId: row.repoId,
+      fullName: row.fullName,
+      name: row.name,
+      description: row.description,
+      language: row.language,
+      stars: row.stars,
+      archived: row.archived,
+      ownerAvatar: row.ownerAvatar,
+      similarity: Number(Math.max(0, Math.min(1, 1 - Number(row.distance ?? 1))).toFixed(4)),
+    }))
+    .filter((item) => item.similarity >= 0.55);
 }

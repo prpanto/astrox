@@ -1341,6 +1341,7 @@ function handleToggleBulkCheck(payload: { repoId: string; shiftKey: boolean }) {
       @create-and-attach-tag="handleCreateAndAttachTag"
       @select-tag="(tagId) => store.selectView({ type: 'tag', tagId })"
       @select-topic="(topic) => { searchQuery = `topic:${topic}` }"
+      @select-repo="(repoId) => store.selectRepo(repoId)"
       @unstar="handleUnstar"
       @close-mobile="selectedRepoId = null"
     />

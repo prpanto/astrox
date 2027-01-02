@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import type { TabsItem } from "@nuxt/ui";
-import type { GitHubRelease, StarredRepo, TagItem } from "~~/shared/types/astral";
+import type {
+  GitHubRelease,
+  SimilarRepoItem,
+  StarredRepo,
+  TagItem,
+} from "~~/shared/types/astral";
 import { getLanguageColor } from "~~/shared/utils/languages";
 
 const {
@@ -25,6 +30,7 @@ const emit = defineEmits<{
   createAndAttachTag: [payload: { repoId: string; name: string }];
   selectTag: [tagId: string];
   selectTopic: [topic: string];
+  selectRepo: [repoId: string];
   unstar: [repoId: string];
   closeMobile: [];
 }>();
@@ -56,6 +62,16 @@ const releasesQuery = useQuery<GitHubRelease[]>({
       `/api/stars/${encodeURIComponent(currentRepoId.value)}/releases`,
     ),
   staleTime: 1000 * 60 * 15,
+});
+
+const similarQuery = useQuery<SimilarRepoItem[]>({
+  key: () => ["ai", "similar", currentRepoId.value],
+  enabled: () => import.meta.client && Boolean(currentRepoId.value),
+  query: () =>
+    requestFetch<SimilarRepoItem[]>(
+      `/api/stars/${encodeURIComponent(currentRepoId.value)}/similar`,
+    ),
+  staleTime: 1000 * 60 * 10,
 });
 
 const refreshingReadme = shallowRef(false);
@@ -346,6 +362,31 @@ function formatDate(iso: string | null | undefined): string {
               @create="handleCreateTagOption"
             />
           </div>
+        </div>
+
+        <!-- Similar Starred Repositories (Zero-cost pgvector similarity) -->
+        <div
+          v-if="similarQuery.data.value?.length"
+          class="flex flex-wrap items-center gap-1.5 pt-1 border-t border-default/60"
+        >
+          <span class="inline-flex items-center gap-1 text-[11px] font-medium text-muted mr-1">
+            <UIcon name="i-lucide-sparkles" class="size-3 text-primary" />
+            Similar in your stars:
+          </span>
+          <button
+            v-for="sim in similarQuery.data.value"
+            :key="sim.repoId"
+            type="button"
+            class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-xs bg-default border border-default hover:border-primary/60 text-toned hover:text-primary transition-colors"
+            :title="sim.description || sim.fullName"
+            @click="emit('selectRepo', sim.repoId)"
+          >
+            <UAvatar :src="sim.ownerAvatar" :alt="sim.fullName" size="3xs" />
+            <span class="font-mono text-[11px]">{{ sim.fullName }}</span>
+            <span class="text-[10px] text-muted tabular-nums">
+              {{ Math.round(sim.similarity * 100) }}%
+            </span>
+          </button>
         </div>
       </div>
 
